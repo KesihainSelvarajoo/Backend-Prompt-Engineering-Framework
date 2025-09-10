@@ -1,0 +1,65 @@
+@startuml
+
+title EDIP Auth Service Sequence Diagram
+
+actor User as User
+participant React as "Web Front End"
+participant GW as "API Gateway"
+participant Auth as "EDIP Auth Service"
+participant AD as "Etiqa Active Directory"
+participant MATS as "Maybank Access Token Service"
+participant ADH as "Agent Data Hub"
+participant HZ as "Data Layer (Hazelcast & DB)"
+' participant AuthDB as "EDIP Auth Database"
+
+== User Login ==
+User -> React: Click "Login"
+React -> React: Collect username & password
+React -> React: Encrypt password (AES-256-CBC)
+React -> GW: POST /mdip/my/auth/v1/user/login { username, encrypted_password }
+GW -> Auth: Forward request
+Auth -> AD: Validate credentials (LDAP bind)
+alt Invalid credentials
+  AD --> Auth: 401 Unauthorized
+  Auth --> GW: 401 Unauthorized
+  GW --> React: 401 Unauthorized
+  return
+end
+AD --> Auth: 200 OK (user DN)
+Auth -> AD: GET user details & group memberships (LDAP search)
+AD --> Auth: User details & groups
+Auth -> ADH: GET user profile by username
+ADH --> Auth: User profile (name, email, mobile, etc.)
+Auth -> HZ: Check if user session exists
+HZ --> Auth: No existing session
+== Generate Access token using MATS ==
+Auth -> MATS: POST :/token { client_id, client_secret, username, scope }
+alt MATS error
+    MATS --> Auth: 4xx/5xx error
+    Auth --> GW: 502 Bad Gateway
+    GW --> React: 502 Bad Gateway
+    return
+end
+MATS --> Auth: 200 OK { access_token, refresh_token }
+== Create user session ==
+Auth -> HZ: Create session with token JTI as key { user info, groups, tokens }
+HZ --> Auth: 201 Created { session_id }
+Auth -> Auth: (Optional) Store session in AuthDB for persistence
+Auth -> GW : return access_token & set session cookie
+GW --> React: 200 OK { access_token } + Set-Cookie: session_id
+React -> React: Store access_token in memory
+React -> React: Clean URL (remove query params)
+
+== Logout ==
+User -> React: Click "Logout"
+React -> GW: POST /mdip/my/auth/v1/user/logout
+GW -> Auth: Forward request
+Auth -> HZ: Delete session by JTI from access_token
+HZ --> Auth: 200 OK
+Auth -> Auth: (Configurable Feature) Soft delete session from AuthDB
+Auth --> GW: 200 OK
+GW --> React: 200 OK + Clear session cookie
+React -> React: Clear access_token from memory
+React -> React: Redirect to login page
+
+@enduml
